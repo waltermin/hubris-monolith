@@ -1,0 +1,4 @@
+# Lets plain `cargo check` and rust-analyzer analyze this crate for the chip
+# target (must match `target` in the chip definition named by Hubris.toml).
+[build]
+target = "thumbv8m.main-none-eabihf"

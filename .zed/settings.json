@@ -1,0 +1,15 @@
+{
+  // examples/* are excluded from the root workspace (they only build for the
+  // chip target), so point rust-analyzer at each of them explicitly.
+  "lsp": {
+    "rust-analyzer": {
+      "initialization_options": {
+        "linkedProjects": [
+          "Cargo.toml",
+          "examples/qemu-ping-pong/Cargo.toml",
+          "examples/minimal/Cargo.toml"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "minimal"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+test = false
+bench = false
+doctest = false
+
+[dependencies]
+hubris-monolith = { path = "../../crates/hubris-monolith" }
+userlib = { package = "hubris-userlib", git = "https://github.com/waltermin/hubris-userlib.git", default-features = false, features = ["panic-messages"] }
+cortex-m = "0.7"
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+debug = 2

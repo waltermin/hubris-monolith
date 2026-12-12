@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hubris-monolith",
+    "crates/hubris-monolith-macros",
+    "crates/cargo-hubris-monolith",
+]
+exclude = [
+    "examples/qemu-ping-pong",
+    "examples/minimal"
+]

@@ -1,0 +1,7 @@
+name = "qemu-ping-pong"
+chip = "mps2-an505"
+
+[kernel]
+hubris_git = "https://github.com/oxidecomputer/hubris.git"
+hubris_rev = "bbc8ffc"
+stack = 2048

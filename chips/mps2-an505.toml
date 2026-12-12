@@ -1,0 +1,34 @@
+# Built-in chip definition for QEMU mps2-an505 (ARM Cortex-M33 SSE-200, Secure state)
+name = "mps2-an505"
+target = "thumbv8m.main-none-eabihf"
+cpu = "cortex-m33"
+mpu = "armv8m"
+# Number of NVIC external interrupt vectors on SSE-200 / MPS2-AN505
+irqs = 96
+
+[memory.flash]
+base = 0x10000000
+size = 0x00400000
+
+[memory.ram]
+base = 0x38000000
+size = 0x00400000
+
+[peripherals.uart0]
+base = 0x50200000
+size = 0x00001000
+
+[peripherals.uart1]
+base = 0x50201000
+size = 0x00001000
+
+[peripherals.timer0]
+base = 0x50000000
+size = 0x00001000
+
+[interrupts]
+UART0_RX = 32
+UART0_TX = 33
+UART1_RX = 34
+UART1_TX = 35
+TIMER0 = 3

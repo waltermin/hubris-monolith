@@ -1,0 +1,9 @@
+name = "minimal-demo"
+chip = "mps2-an505"
+
+[kernel]
+# pin the kernel to oxide's upstream version
+hubris_git = "https://github.com/oxidecomputer/hubris.git"
+hubris_rev = "bbc8ffc"
+# give the kernel 2kb of stack
+stack = 2048
