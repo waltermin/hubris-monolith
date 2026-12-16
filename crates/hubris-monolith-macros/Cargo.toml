@@ -1,8 +1,14 @@
 [package]
 name = "hubris-monolith-macros"
-version = "0.1.0"
-edition = "2024"
-description = "Procedural macros (#[task], #[kernel_init]) for hubris-monolith"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories = ["embedded", "no-std"]
+description = "Procedural macros for hubris-monolith"
 
 [lib]
 proc-macro = true

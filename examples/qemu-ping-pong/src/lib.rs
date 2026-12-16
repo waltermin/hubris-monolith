@@ -69,7 +69,7 @@ pub mod tasks {
     // -----------------------------------------------------------------------
     pub mod supervisor {
         use hubris_monolith::task;
-        use userlib::{sys_post, sys_recv_notification};
+        use userlib::{TaskId, sys_post, sys_recv_notification};
 
         #[task(
             name = "supervisor",
@@ -91,7 +91,7 @@ pub mod tasks {
                 }
                 if (bits & notifications::PING_WAKE_MASK) != 0 {
                     if sys_post(
-                        super::ping::get_task_id(),
+                        TaskId::gen0(super::ping::task_index()),
                         super::ping::notifications::SUP_ACK_MASK,
                     )
                     .is_err()
@@ -148,7 +148,8 @@ pub mod tasks {
     pub mod ping {
         use hubris_monolith::{num_tasks, task};
         use userlib::{
-            ResponseCode, sys_get_timer, sys_post, sys_recv_notification, sys_send, sys_set_timer,
+            ResponseCode, TaskId, sys_get_timer, sys_post, sys_recv_notification, sys_send,
+            sys_set_timer,
         };
 
         static mut PING_ROUND: u32 = 0;
@@ -172,11 +173,11 @@ pub mod tasks {
             if num_tasks() != 4 {
                 crate::fail("expected num_tasks() == 4\0");
             }
-            if super::supervisor::get_task_id().task_index() != 0 {
+            if super::supervisor::task_index() != 0 {
                 crate::fail("expected supervisor at task index 0\0");
             }
 
-            let pong = super::pong::get_task_id();
+            let pong = TaskId::gen0(super::pong::task_index());
 
             // 1. Run 5 real Hubris IPC send/recv/reply rounds with `pong`
             for i in 0u32..5 {
@@ -212,7 +213,7 @@ pub mod tasks {
 
             // 2. Test cross-task generated notification masks with supervisor (task 0)
             if sys_post(
-                super::supervisor::get_task_id(),
+                TaskId::gen0(super::supervisor::task_index()),
                 super::supervisor::notifications::PING_WAKE_MASK,
             )
             .is_err()

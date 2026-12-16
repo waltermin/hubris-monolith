@@ -1,0 +1,38 @@
+# Minimal example chip definition
+# TODO: Replace these addresses, sizes, peripherals, and IRQ numbers with values
+# from your microcontroller's reference manual.
+
+# Human-readable chip name
+name = "example-microcontroller"
+
+# Rust compilation target triple (must match `.cargo/config.toml`).
+target = "thumbv8m.main-none-eabihf"
+
+# LLVM `-mcpu` name (e.g. "cortex-m33", "cortex-m4", "cortex-m0plus").
+cpu = "cortex-m33"
+
+# MPU architecture for region alignment rules (one of "armv8m", "armv7m", or "armv6m").
+mpu = "armv8m"
+
+# Total number of NVIC external interrupt lines on this chip.
+irqs = 96
+
+# Flash and RAM spans available to the kernel and tasks.
+[memory.flash]
+base = 0x10000000
+size = 0x00400000
+
+[memory.ram]
+base = 0x38000000
+size = 0x00400000
+
+# Memory-mapped peripheral regions
+# Each entry must satisfy the chip's MPU alignment rules.
+[peripherals.uart0]
+base = 0x50200000
+size = 0x00001000
+
+# NVIC external interrupt numbers
+[interrupts]
+UART0_RX = 32
+UART0_TX = 33

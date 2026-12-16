@@ -1,0 +1,19 @@
+[package]
+name = "{{name}}"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+test = false
+bench = false
+doctest = false
+
+[dependencies]
+hubris-monolith = "0.1.0"
+userlib = { package = "hubris-userlib", version = "0.2", default-features = false, features = ["panic-messages"] }
+cortex-m = "0.7"
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+debug = 2

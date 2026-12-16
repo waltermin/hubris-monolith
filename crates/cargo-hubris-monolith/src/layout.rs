@@ -326,21 +326,22 @@ mod tests {
     use std::path::Path;
 
     fn test_cfg_and_chip() -> (HubrisConfig, ChipConfig) {
+        let chip_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../chips/mps2-an505.toml");
         let cfg = HubrisConfig {
             name: "test".into(),
-            chip: "mps2-an505".into(),
+            chip: chip_path.display().to_string(),
             min_stack: 256,
             shared_statics: vec![],
             kernel: KernelBuildConfig {
                 hubris_git: String::new(),
-                hubris_rev: Some("bbc8ffc".into()),
+                hubris_rev: Some("bbc8ffc19204b000065845e725244f6d672560dc".into()),
                 hubris_path: None,
                 stack: 2048,
                 flash: None,
                 ram: None,
             },
         };
-        let chip = ChipConfig::load("mps2-an505", Path::new(".")).unwrap();
+        let chip = ChipConfig::load(&cfg.chip, Path::new(".")).unwrap();
         (cfg, chip)
     }
 

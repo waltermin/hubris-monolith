@@ -1,9 +1,9 @@
 name = "hello"
-chip = "mps2-an505"
+chip = "chip.toml"
 
 [kernel]
-# pin the kernel to oxide's upstream version
+# The hubris kernel to build against
 hubris_git = "https://github.com/oxidecomputer/hubris.git"
-hubris_rev = "bbc8ffc"
-# give the kernel 2kb of stack
+hubris_rev = "bbc8ffc19204b000065845e725244f6d672560dc"
+# Kernel stack size, in bytes
 stack = 2048

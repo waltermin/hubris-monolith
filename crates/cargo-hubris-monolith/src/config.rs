@@ -5,8 +5,6 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-const BUILTIN_MPS2_AN505: &str = include_str!("../../../chips/mps2-an505.toml");
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MpuKind {
@@ -90,13 +88,14 @@ pub struct HubrisConfig {
     pub kernel: KernelBuildConfig,
 }
 
+/// Validates that `rev` is a full 40-character hexadecimal git commit SHA.
 pub fn validate_git_rev(rev: &str) -> Result<String, String> {
     let trimmed = rev.trim();
-    if (7..=40).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if trimmed.len() == 40 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(trimmed.to_ascii_lowercase())
     } else {
         Err(format!(
-            "[kernel].hubris_rev `{trimmed}` must be a pinned hexadecimal git commit hash of 7 to 40 characters (branches and tags are not allowed)"
+            "[kernel].hubris_rev `{trimmed}` must be a full 40-character hexadecimal git commit SHA (short hashes, branches, and tags are not allowed)"
         ))
     }
 }
@@ -131,7 +130,7 @@ impl HubrisConfig {
             }
             None => Err(
                 "missing required `[kernel].hubris_rev` in Hubris.toml: \
-                 the Hubris kernel must be pinned to a hexadecimal git commit hash (7-40 chars) \
+                 the Hubris kernel must be pinned to a full 40-character hexadecimal git commit SHA \
                  (or pass `--hubris-path` for a local checkout)"
                     .into(),
             ),
@@ -141,22 +140,16 @@ impl HubrisConfig {
 
 impl ChipConfig {
     pub fn load(spec: &str, base_dir: &Path) -> Result<Self, String> {
-        let (label, src) = match spec {
-            "mps2-an505" => ("builtin mps2-an505.toml".to_string(), BUILTIN_MPS2_AN505.to_string()),
-            other => {
-                let p = Path::new(other);
-                let full = if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    base_dir.join(p)
-                };
-                let contents = std::fs::read_to_string(&full)
-                    .map_err(|e| format!("failed to read chip definition {}: {e}", full.display()))?;
-                (full.display().to_string(), contents)
-            }
+        let p = Path::new(spec);
+        let full = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            base_dir.join(p)
         };
-        let raw: RawChipConfig = toml::from_str(&src)
-            .map_err(|e| format!("failed to parse {label}: {e}"))?;
+        let contents = std::fs::read_to_string(&full)
+            .map_err(|e| format!("failed to read chip definition {}: {e}", full.display()))?;
+        let raw: RawChipConfig = toml::from_str(&contents)
+            .map_err(|e| format!("failed to parse {}: {e}", full.display()))?;
         Ok(Self {
             name: raw.name,
             target: raw.target,
@@ -189,7 +182,7 @@ mod tests {
         let err = parse_cfg(
             r#"
             name = "app"
-            chip = "mps2-an505"
+            chip = "chip.toml"
             [kernel]
             stack = 2048
             "#,
@@ -199,52 +192,47 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unpinned_branch_tag_or_bad_length() {
+    fn rejects_short_hash_branch_tag_or_bad_length() {
         for bad in [
             "",
             "main",
             "HEAD",
             "v1.0.0",
-            "bbc8ff", // 6 chars (too short)
+            "bbc8ffc",                                  // 7 chars (short hash not allowed)
+            "bbc8ffc19204",                             // 12 chars (short hash not allowed)
             "bbc8ffc19204b000065845e725244f6d672560dca", // 41 chars (too long)
-            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", // non-hex
         ] {
             let err = parse_cfg(&format!(
                 r#"
                 name = "app"
-                chip = "mps2-an505"
+                chip = "chip.toml"
                 [kernel]
                 hubris_rev = "{bad}"
                 stack = 2048
                 "#
             ))
             .unwrap_err();
-            assert!(err.contains("7 to 40"), "failed for `{bad}`: {err}");
+            assert!(err.contains("40-character"), "failed for `{bad}`: {err}");
         }
     }
 
     #[test]
-    fn accepts_pinned_short_and_full_shas_and_normalizes_lowercase() {
-        for (input, expected) in [
-            ("BBC8FFC", "bbc8ffc"),
-            ("bbc8ffc19204", "bbc8ffc19204"),
-            (
-                "BBC8FFC19204B000065845E725244F6D672560DC",
-                "bbc8ffc19204b000065845e725244f6d672560dc",
-            ),
-        ] {
-            let cfg = parse_cfg(&format!(
-                r#"
-                name = "app"
-                chip = "mps2-an505"
-                [kernel]
-                hubris_rev = "{input}"
-                stack = 2048
-                "#
-            ))
-            .unwrap();
-            assert_eq!(cfg.kernel.hubris_rev.as_deref(), Some(expected));
-        }
+    fn accepts_full_40_char_sha_and_normalizes_lowercase() {
+        let cfg = parse_cfg(
+            r#"
+            name = "app"
+            chip = "chip.toml"
+            [kernel]
+            hubris_rev = "BBC8FFC19204B000065845E725244F6D672560DC"
+            stack = 2048
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.kernel.hubris_rev.as_deref(),
+            Some("bbc8ffc19204b000065845e725244f6d672560dc")
+        );
     }
 
     #[test]
@@ -252,7 +240,7 @@ mod tests {
         let cfg = parse_cfg(
             r#"
             name = "app"
-            chip = "mps2-an505"
+            chip = "chip.toml"
             [kernel]
             hubris_path = "/tmp/local-hubris"
             stack = 2048
@@ -260,6 +248,9 @@ mod tests {
         )
         .unwrap();
         assert!(cfg.kernel.hubris_rev.is_none());
-        assert_eq!(cfg.kernel.hubris_path, Some(PathBuf::from("/tmp/local-hubris")));
+        assert_eq!(
+            cfg.kernel.hubris_path,
+            Some(PathBuf::from("/tmp/local-hubris"))
+        );
     }
 }

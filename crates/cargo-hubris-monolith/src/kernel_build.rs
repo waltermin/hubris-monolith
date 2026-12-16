@@ -44,48 +44,47 @@ fn has_required_hubris_files(dir: &Path) -> bool {
         && dir.join("lib/armv8-m-mpu/Cargo.toml").exists()
 }
 
-/// Resolve a commit hash prefix (7..=40 hex chars) against all commits in `repo_dir`,
-/// returning the unique 40-char commit SHA or bailing if missing or ambiguous.
-fn resolve_unambiguous_commit(repo_dir: &Path, rev_prefix: &str) -> Result<String, String> {
-    let out = Command::new("git")
-        .current_dir(repo_dir)
-        .args(["rev-list", "--all"])
-        .output()
-        .map_err(|e| format!("failed to run git rev-list: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git rev-list failed in {}: {}",
-            repo_dir.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-
-    let mut matches: Vec<String> = Vec::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let sha = line.trim().to_ascii_lowercase();
-        if sha.starts_with(rev_prefix) {
-            matches.push(sha);
+/// Returns the default shared cache directory for Hubris kernel checkouts.
+///
+/// Honors `HUBRIS_MONOLITH_CACHE` if set, otherwise uses the standard per-user
+/// cache directory (`$XDG_CACHE_HOME/hubris-monolith`, `$HOME/.cache/hubris-monolith`,
+/// or `%LOCALAPPDATA%\hubris-monolith\cache` on Windows).
+pub fn default_hubris_cache_dir() -> PathBuf {
+    if let Ok(override_dir) = std::env::var("HUBRIS_MONOLITH_CACHE") {
+        if !override_dir.is_empty() {
+            return PathBuf::from(override_dir);
         }
     }
-
-    match matches.len() {
-        0 => Err(format!(
-            "pinned hubris rev `{rev_prefix}` not found in repository"
-        )),
-        1 => Ok(matches.pop().unwrap()),
-        n => {
-            let preview: Vec<&str> = matches.iter().take(5).map(|s| s.as_str()).collect();
-            let suffix = if n > 5 { ", ..." } else { "" };
-            Err(format!(
-                "ambiguous short hubris_rev `{rev_prefix}` matches {n} commits ({}{suffix}); provide a longer commit hash prefix",
-                preview.join(", ")
-            ))
+    #[cfg(windows)]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            if !local.is_empty() {
+                return PathBuf::from(local).join("hubris-monolith").join("cache");
+            }
         }
     }
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
+            if !xdg.is_empty() {
+                return PathBuf::from(xdg).join("hubris-monolith");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.is_empty() {
+                return PathBuf::from(home).join(".cache").join("hubris-monolith");
+            }
+        }
+    }
+    std::env::temp_dir().join("hubris-monolith-cache")
 }
 
-/// Ensure we have a local checkout of `oxidecomputer/hubris` at the pinned
-/// commit hash (7..=40 hex chars) containing `sys/kern` and its workspace dependencies.
+/// Ensure we have a local checkout of the Hubris kernel at the pinned full
+/// 40-character commit SHA containing `sys/kern` and its workspace dependencies.
+///
+/// Checkouts are content-addressed by commit SHA under `<cache_root>/hubris/<sha>`,
+/// so any project pinning the same commit reuses the cached checkout regardless of
+/// `hubris_git` remote URL. `hubris_git` is only contacted on a cache miss.
 pub fn ensure_hubris_checkout(
     cfg: &HubrisConfig,
     cache_root: &Path,
@@ -102,139 +101,118 @@ pub fn ensure_hubris_checkout(
     }
 
     let rev = cfg.kernel.hubris_rev.as_deref().ok_or_else(|| {
-        "missing required `[kernel].hubris_rev` (must be a pinned 7-40 char hex git commit hash)"
+        "missing required `[kernel].hubris_rev` (must be a full 40-character hex git commit SHA)"
             .to_string()
     })?;
     let rev = crate::config::validate_git_rev(rev)?;
 
-    let checkout_dir = cache_root.join(format!("hubris-src-{rev}"));
+    let hubris_root = cache_root.join("hubris");
+    let checkout_dir = hubris_root.join(&rev);
     if has_required_hubris_files(&checkout_dir)
-        && git_head_rev(&checkout_dir)
-            .as_deref()
-            .is_some_and(|h| h.starts_with(&rev))
+        && git_head_rev(&checkout_dir).as_deref() == Some(rev.as_str())
     {
         return Ok(checkout_dir);
     }
 
-    // For short hashes in offline mode, allow reusing a unique cached checkout whose HEAD matches.
     if offline {
-        if rev.len() < 40 {
-            if let Ok(entries) = std::fs::read_dir(cache_root) {
-                let mut cached_matches: Vec<(String, PathBuf)> = Vec::new();
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_dir() && has_required_hubris_files(&p) {
-                        if let Some(head) = git_head_rev(&p) {
-                            if head.starts_with(&rev) {
-                                cached_matches.push((head, p));
-                            }
-                        }
-                    }
-                }
-                if cached_matches.len() == 1 {
-                    return Ok(cached_matches.pop().unwrap().1);
-                }
-                if cached_matches.len() > 1 {
-                    let shas: Vec<&str> = cached_matches.iter().map(|(h, _)| h.as_str()).collect();
-                    return Err(format!(
-                        "ambiguous short hubris_rev `{rev}` matches multiple cached commits ({}); provide a longer prefix",
-                        shas.join(", ")
-                    ));
-                }
-            }
-        }
         return Err(format!(
             "pinned Hubris kernel commit `{rev}` is not cached at `{}` (re-run without `--offline` to fetch it)",
             checkout_dir.display()
         ));
     }
 
-    let _ = std::fs::create_dir_all(cache_root);
-    let target_sha = if rev.len() == 40 {
-        // Fast path for full 40-char SHA: shallow partial clone + direct OID fetch
-        if !checkout_dir.join(".git").exists() {
-            let st = Command::new("git")
-                .args([
-                    "clone",
-                    "--no-checkout",
-                    "--depth",
-                    "1",
-                    "--filter=blob:none",
-                    "--sparse",
-                    &cfg.kernel.hubris_git,
-                    checkout_dir.to_str().unwrap(),
-                ])
-                .status()
-                .map_err(|e| format!("failed to spawn git clone: {e}"))?;
-            if !st.success() {
-                return Err("git clone of oxidecomputer/hubris failed".into());
-            }
+    std::fs::create_dir_all(&hubris_root)
+        .map_err(|e| format!("failed to create cache dir {}: {e}", hubris_root.display()))?;
+
+    // Clone into a per-PID staging directory and atomically rename into place
+    // so an interrupted fetch never leaves a corrupted `<sha>` directory.
+    let tmp_dir = hubris_root.join(format!(".tmp-{rev}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    let result = (|| -> Result<(), String> {
+        let st = Command::new("git")
+            .args([
+                "clone",
+                "--no-checkout",
+                "--depth",
+                "1",
+                "--filter=blob:none",
+                "--sparse",
+                &cfg.kernel.hubris_git,
+                tmp_dir.to_str().unwrap(),
+            ])
+            .status()
+            .map_err(|e| format!("failed to spawn git clone: {e}"))?;
+        if !st.success() {
+            return Err(format!("git clone of `{}` failed", cfg.kernel.hubris_git));
         }
 
         let st = Command::new("git")
-            .current_dir(&checkout_dir)
+            .current_dir(&tmp_dir)
             .args(["fetch", "--depth", "1", "origin", &rev])
             .status()
             .map_err(|e| format!("git fetch failed: {e}"))?;
         if !st.success() {
-            return Err(format!("failed to fetch pinned hubris rev `{rev}`"));
+            return Err(format!(
+                "failed to fetch pinned hubris rev `{rev}` from `{}`",
+                cfg.kernel.hubris_git
+            ));
         }
-        rev.clone()
-    } else {
-        // Short hash (7..=39 chars): fetch commit graph only (`--filter=tree:0`) so we can
-        // resolve the prefix unambiguously across all commits without downloading full blobs.
-        if !checkout_dir.join(".git").exists() {
-            let st = Command::new("git")
-                .args([
-                    "clone",
-                    "--no-checkout",
-                    "--filter=tree:0",
-                    "--sparse",
-                    &cfg.kernel.hubris_git,
-                    checkout_dir.to_str().unwrap(),
-                ])
-                .status()
-                .map_err(|e| format!("failed to spawn git clone: {e}"))?;
-            if !st.success() {
-                return Err("git clone of oxidecomputer/hubris failed".into());
-            }
-        } else {
-            let st = Command::new("git")
-                .current_dir(&checkout_dir)
-                .args(["fetch", "--filter=tree:0", "origin"])
-                .status()
-                .map_err(|e| format!("git fetch failed: {e}"))?;
-            if !st.success() {
-                return Err("git fetch of oxidecomputer/hubris failed".into());
-            }
-        }
-        resolve_unambiguous_commit(&checkout_dir, &rev)?
-    };
 
-    let mut sparse = Command::new("git");
-    sparse.current_dir(&checkout_dir);
-    sparse.args(["sparse-checkout", "set"]);
-    sparse.args(HUBRIS_SPARSE_PATHS);
-    let st = sparse
-        .status()
-        .map_err(|e| format!("git sparse-checkout failed: {e}"))?;
-    if !st.success() {
-        return Err("git sparse-checkout of hubris sys/kern paths failed".into());
+        let mut sparse = Command::new("git");
+        sparse.current_dir(&tmp_dir);
+        sparse.args(["sparse-checkout", "set"]);
+        sparse.args(HUBRIS_SPARSE_PATHS);
+        let st = sparse
+            .status()
+            .map_err(|e| format!("git sparse-checkout failed: {e}"))?;
+        if !st.success() {
+            return Err("git sparse-checkout of hubris sys/kern paths failed".into());
+        }
+
+        let co = Command::new("git")
+            .current_dir(&tmp_dir)
+            .args(["checkout", "--detach", &rev])
+            .status()
+            .map_err(|e| format!("git checkout failed: {e}"))?;
+        if !co.success() {
+            return Err(format!("failed to checkout pinned hubris rev `{rev}`"));
+        }
+
+        let actual = git_head_rev(&tmp_dir).unwrap_or_default();
+        if actual != rev {
+            return Err(format!(
+                "hubris checkout HEAD `{actual}` does not match pinned rev `{rev}`"
+            ));
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = result {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        return Err(e);
     }
 
-    let co = Command::new("git")
-        .current_dir(&checkout_dir)
-        .args(["checkout", "--detach", &target_sha])
-        .status()
-        .map_err(|e| format!("git checkout failed: {e}"))?;
-    if !co.success() {
-        return Err(format!("failed to checkout pinned hubris rev `{target_sha}`"));
+    if checkout_dir.exists() {
+        if has_required_hubris_files(&checkout_dir)
+            && git_head_rev(&checkout_dir).as_deref() == Some(rev.as_str())
+        {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return Ok(checkout_dir);
+        }
+        let _ = std::fs::remove_dir_all(&checkout_dir);
     }
 
-    let actual = git_head_rev(&checkout_dir).unwrap_or_default();
-    if actual != target_sha {
+    if let Err(e) = std::fs::rename(&tmp_dir, &checkout_dir) {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        if has_required_hubris_files(&checkout_dir)
+            && git_head_rev(&checkout_dir).as_deref() == Some(rev.as_str())
+        {
+            return Ok(checkout_dir);
+        }
         return Err(format!(
-            "hubris checkout HEAD `{actual}` does not match pinned rev `{target_sha}`"
+            "failed to move hubris checkout into {}: {e}",
+            checkout_dir.display()
         ));
     }
 
@@ -691,44 +669,62 @@ mod tests {
     }
 
     #[test]
-    fn resolve_short_commit_unique_missing_and_ambiguous() {
+    fn content_addressed_cache_reuses_sha_across_remotes() {
         let tmp = std::env::temp_dir().join(format!(
-            "hubris-monolith-git-test-{}",
+            "hubris-monolith-cache-test-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
 
-        git(&tmp, &["init", "-q"]);
-        let mut shas = Vec::new();
-        for i in 0..20 {
-            std::fs::write(tmp.join("f.txt"), format!("commit {i}\n")).unwrap();
-            git(&tmp, &["add", "f.txt"]);
-            git(&tmp, &["commit", "-q", "-m", &format!("c{i}")]);
-            shas.push(git(&tmp, &["rev-parse", "HEAD"]));
+        // Seed a fake cached checkout at <cache>/hubris/<sha> with the required files
+        let seed_dir = tmp.join("seed");
+        std::fs::create_dir_all(seed_dir.join("sys/kern")).unwrap();
+        std::fs::create_dir_all(seed_dir.join("sys/hostcall")).unwrap();
+        std::fs::create_dir_all(seed_dir.join("lib/toml-task")).unwrap();
+        std::fs::create_dir_all(seed_dir.join("lib/armv8-m-mpu")).unwrap();
+        for rel in [
+            "sys/kern/Cargo.toml",
+            "sys/hostcall/Cargo.toml",
+            "lib/toml-task/Cargo.toml",
+            "lib/armv8-m-mpu/Cargo.toml",
+        ] {
+            std::fs::write(seed_dir.join(rel), "[package]\nname = \"stub\"\n").unwrap();
         }
+        git(&seed_dir, &["init", "-q"]);
+        git(&seed_dir, &["add", "."]);
+        git(&seed_dir, &["commit", "-q", "-m", "seed"]);
+        let sha = git(&seed_dir, &["rev-parse", "HEAD"]);
 
-        // Unique 7-char prefix resolves to exact 40-char SHA
-        let target = &shas[0];
-        let resolved = resolve_unambiguous_commit(&tmp, &target[..7]).unwrap();
-        assert_eq!(resolved, *target);
+        let cache_root = tmp.join("cache");
+        let cached_checkout = cache_root.join("hubris").join(&sha);
+        std::fs::create_dir_all(cached_checkout.parent().unwrap()).unwrap();
+        std::fs::rename(&seed_dir, &cached_checkout).unwrap();
 
-        // Missing hash fails cleanly
-        let err = resolve_unambiguous_commit(&tmp, "deadbeef0123").unwrap_err();
-        assert!(err.contains("not found"), "unexpected error: {err}");
+        let cfg = crate::config::HubrisConfig {
+            name: "app".into(),
+            chip: "chip.toml".into(),
+            min_stack: 256,
+            shared_statics: vec![],
+            kernel: crate::config::KernelBuildConfig {
+                // Intentionally unreachable remote: cache hit by SHA must succeed offline!
+                hubris_git: "https://invalid.example/fork/hubris.git".into(),
+                hubris_rev: Some(sha.clone()),
+                hubris_path: None,
+                stack: 2048,
+                flash: None,
+                ram: None,
+            },
+        };
 
-        // Find a 1-char hex prefix shared by at least 2 of the 20 commits (guaranteed by pigeonhole!)
-        let mut counts = BTreeMap::<char, usize>::new();
-        for s in &shas {
-            *counts.entry(s.chars().next().unwrap()).or_default() += 1;
-        }
-        let dup_prefix = counts
-            .into_iter()
-            .find(|(_, c)| *c >= 2)
-            .map(|(ch, _)| ch.to_string())
-            .expect("20 commits must have a colliding 1-hex-char prefix");
-        let err = resolve_unambiguous_commit(&tmp, &dup_prefix).unwrap_err();
-        assert!(err.contains("ambiguous"), "unexpected error: {err}");
+        let resolved = ensure_hubris_checkout(&cfg, &cache_root, true).unwrap();
+        assert_eq!(resolved, cached_checkout);
+
+        // Uncached SHA fails cleanly in offline mode
+        let mut missing_cfg = cfg;
+        missing_cfg.kernel.hubris_rev =
+            Some("0000000000000000000000000000000000000000".into());
+        let err = ensure_hubris_checkout(&missing_cfg, &cache_root, true).unwrap_err();
+        assert!(err.contains("not cached"), "unexpected error: {err}");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -1,14 +1,23 @@
 [package]
 name = "cargo-hubris-monolith"
-version = "0.1.0"
-edition = "2024"
-description = "Single-crate Hubris build system combining megabin with upstream oxidecomputer/hubris/sys/kern"
+version.workspace = true
+edition.workspace = true
+# `cargo-megabin` requires 1.87 (Windows `ruzstd`); library crates keep the workspace MSRV.
+rust-version = "1.87"
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories = ["development-tools::cargo-plugins", "embedded"]
+description = "An ergonomic build system for Oxide's Hubris RTOS"
+exclude = ["tests/"]
 
 [[bin]]
 name = "cargo-hubris-monolith"
 path = "src/main.rs"
 
 [dependencies]
+cargo-megabin = "0.2.0"
 clap = { version = "4", features = ["derive"] }
 object = { version = "0.39", default-features = false, features = ["read_core", "write_core", "elf", "std"] }
 serde = { version = "1", features = ["derive"] }

@@ -16,7 +16,7 @@ fn board_init() -> KernelConfig {
 
 pub mod tasks {
     // Each task must be placed within its own module. The build system
-    // automatically generates a `notifications` module and `get_task_id()`
+    // automatically generates a `notifications` module and `task_index()`
     // helper next to the main function, which would otherwise collide.
     //
     // In a real project, these would probably be separate files.
@@ -61,7 +61,7 @@ pub mod tasks {
 
     pub mod foo {
         use hubris_monolith::task;
-        use userlib::{sys_post, sys_recv_notification, sys_send};
+        use userlib::{sys_post, sys_recv_notification, sys_send, TaskId};
 
         use crate::tasks;
 
@@ -70,7 +70,7 @@ pub mod tasks {
             // Your task code goes here!
 
             // For example, you might want to send an IPC to another task.
-            let target = tasks::bar::get_task_id();
+            let target = TaskId::gen0(tasks::bar::task_index());
             let mut resp = [0u8; 16];
             sys_send(target, 0, &[], &mut resp, &[]).ok();
 

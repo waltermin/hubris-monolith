@@ -1,9 +1,15 @@
 [package]
 name = "hubris-monolith"
-version = "0.1.0"
-edition = "2024"
-description = "Single-crate Hubris task/kernel-init macros built on megabin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories = ["embedded", "no-std"]
+description = "An ergonomic build system for Oxide's Hubris RTOS"
 
 [dependencies]
-hubris-monolith-macros = { path = "../hubris-monolith-macros" }
+hubris-monolith-macros = { version = "0.1.0", path = "../hubris-monolith-macros" }
 megabin = "0.1.0"

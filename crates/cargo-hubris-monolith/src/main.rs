@@ -1,6 +1,7 @@
 mod config;
 mod elf_merge;
 mod elf_meta;
+mod init;
 mod kernel_build;
 mod layout;
 
@@ -37,7 +38,8 @@ impl KernelSizeCache {
 #[derive(Parser)]
 #[command(
     name = "cargo-hubris-monolith",
-    about = "Single-crate Hubris build system powered by megabin"
+    bin_name = "cargo hubris-monolith",
+    about = "An ergonomic build system for Oxide's Hubris RTOS."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -46,12 +48,43 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Build userspace + Hubris kernel and merge into a single firmware ELF
+    /// Build the kernel and userspace into a single firmware ELF
     Build(CommonArgs),
-    /// Build userspace and print the planned Hubris Flash/RAM/task memory map
+    /// Build userspace and print the planned memory map
     Size(CommonArgs),
-    /// Build the firmware ELF and boot it in QEMU
-    Qemu(CommonArgs),
+    /// Create a new project in a new directory
+    New(NewArgs),
+    /// Initialize a new project in an existing directory
+    Init(InitArgs),
+}
+
+#[derive(Args)]
+struct NewArgs {
+    /// Directory path for the new project
+    path: PathBuf,
+
+    /// Set the package/image name (defaults to directory name)
+    #[arg(long)]
+    name: Option<String>,
+
+    /// Do not initialize a new git repository
+    #[arg(long)]
+    no_git: bool,
+}
+
+#[derive(Args)]
+struct InitArgs {
+    /// Directory path to initialize (defaults to current directory)
+    #[arg(default_value = ".")]
+    path: PathBuf,
+
+    /// Set the package/image name (defaults to directory name)
+    #[arg(long)]
+    name: Option<String>,
+
+    /// Do not initialize a new git repository
+    #[arg(long)]
+    no_git: bool,
 }
 
 #[derive(Args)]
@@ -67,10 +100,6 @@ struct CommonArgs {
     /// Local oxidecomputer/hubris checkout override
     #[arg(long)]
     hubris_path: Option<PathBuf>,
-
-    /// Path to cargo-megabin binary
-    #[arg(long)]
-    megabin_bin: Option<PathBuf>,
 
     /// Cargo profile for userspace (default: release)
     #[arg(long, default_value = "release")]
@@ -93,7 +122,6 @@ struct CommonArgs {
 enum Mode {
     Build,
     Size,
-    Qemu,
 }
 
 fn find_llvm_tools(toolchain: Option<&str>) -> Result<(PathBuf, PathBuf), String> {
@@ -120,30 +148,6 @@ fn find_llvm_tools(toolchain: Option<&str>) -> Result<(PathBuf, PathBuf), String
 
     let tools_bin = sysroot.join("lib/rustlib").join(&host).join("bin");
     Ok((sysroot, tools_bin))
-}
-
-fn find_megabin_bin(override_path: Option<&Path>) -> Result<PathBuf, String> {
-    if let Some(p) = override_path {
-        if p.exists() {
-            return Ok(p.to_path_buf());
-        }
-        return Err(format!("--megabin-bin not found: {}", p.display()));
-    }
-    if let Ok(env_p) = std::env::var("MEGABIN_BIN") {
-        let p = PathBuf::from(env_p);
-        if p.exists() {
-            return Ok(p);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        for anc in exe.ancestors().take(6) {
-            let cand = anc.join("megabin/target/release/cargo-megabin");
-            if cand.exists() {
-                return Ok(cand);
-            }
-        }
-    }
-    Ok(PathBuf::from("cargo-megabin"))
 }
 
 fn find_compiler_builtins(sysroot: &Path, target: &str) -> Result<PathBuf, String> {
@@ -175,7 +179,7 @@ fn link_userspace(
         layout.userspace_flash.base, layout.userspace_flash.size
     ));
 
-    // Provide link-time SHN_ABS symbols for `<task>::get_task_id()` and `num_tasks()`!
+    // Provide link-time SHN_ABS symbols for `<task>::task_index()` and `num_tasks()`!
     ld.push_str(&format!("__hubris_num_tasks = {};\n", layout.tasks.len()));
     for t in &layout.tasks {
         ld.push_str(&format!("__hubris_task_id_{} = {};\n", t.name, t.index));
@@ -312,7 +316,39 @@ fn run() -> Result<(), String> {
     let (mode, args) = match cli.command {
         Commands::Build(a) => (Mode::Build, a),
         Commands::Size(a) => (Mode::Size, a),
-        Commands::Qemu(a) => (Mode::Qemu, a),
+        Commands::New(a) => {
+            let (dir, name) = init::scaffold_project(
+                &a.path,
+                a.name.as_deref(),
+                init::ScaffoldMode::New,
+                a.no_git,
+            )?;
+            println!(
+                "Created hubris-monolith project `{name}` in {}",
+                dir.display()
+            );
+            println!("Next steps:");
+            println!("  cd {}", dir.display());
+            println!("  # Edit chip.toml, src/lib.rs, and src/tasks/ for your board");
+            println!("  cargo hubris-monolith build");
+            return Ok(());
+        }
+        Commands::Init(a) => {
+            let (dir, name) = init::scaffold_project(
+                &a.path,
+                a.name.as_deref(),
+                init::ScaffoldMode::Init,
+                a.no_git,
+            )?;
+            println!(
+                "Initialized hubris-monolith project `{name}` in {}",
+                dir.display()
+            );
+            println!("Next steps:");
+            println!("  # Edit chip.toml, src/lib.rs, and src/tasks/ for your board");
+            println!("  cargo hubris-monolith build");
+            return Ok(());
+        }
     };
 
     let manifest_path = args
@@ -323,13 +359,14 @@ fn run() -> Result<(), String> {
     let hubris_toml_path = args
         .hubris_toml
         .unwrap_or_else(|| project_dir.join("Hubris.toml"));
+    let hubris_toml_dir = hubris_toml_path.parent().unwrap_or(project_dir);
 
     let mut cfg = HubrisConfig::load(&hubris_toml_path)?;
     if let Some(hp) = args.hubris_path {
         cfg.kernel.hubris_path = Some(hp);
     }
     cfg.validate_kernel_source()?;
-    let chip = ChipConfig::load(&cfg.chip, project_dir)?;
+    let chip = ChipConfig::load(&cfg.chip, hubris_toml_dir)?;
 
     let build_dir = project_dir
         .join("target/hubris-monolith")
@@ -340,36 +377,19 @@ fn run() -> Result<(), String> {
 
     let toolchain = Some(args.toolchain.as_str());
     let (sysroot, tools_bin) = find_llvm_tools(toolchain)?;
-    let megabin_bin = find_megabin_bin(args.megabin_bin.as_deref())?;
 
-    // Stage 1: Build userspace single-binary object via `cargo-megabin`
+    // Stage 1: Build userspace single-binary object in-process via `cargo-megabin`
     let userspace_obj = build_dir.join("userspace.o");
-    let mut mc = Command::new(&megabin_bin);
-    mc.args(["--toolchain", &args.toolchain]);
-    if args.offline {
-        mc.arg("--offline");
-    }
-    mc.args([
-        "--manifest-path",
-        manifest_path.to_str().unwrap(),
-        "--profile",
-        &args.profile,
-        "--target",
-        &chip.target,
-        "--cpu",
-        &chip.cpu,
-        "-o",
-        userspace_obj.to_str().unwrap(),
-    ]);
-    for pat in &cfg.shared_statics {
-        mc.args(["--shared", pat]);
-    }
-    let st = mc
-        .status()
-        .map_err(|e| format!("failed to run {}: {e}", megabin_bin.display()))?;
-    if !st.success() {
-        return Err("cargo-megabin failed".into());
-    }
+    let mut megabin_opts = cargo_megabin::BuildOptions::cargo(&chip.target, &userspace_obj);
+    megabin_opts.toolchain = Some(args.toolchain.clone());
+    megabin_opts.manifest_path = Some(manifest_path.clone());
+    megabin_opts.profile = args.profile.clone();
+    megabin_opts.cpu = Some(chip.cpu.clone());
+    megabin_opts.offline = args.offline;
+    megabin_opts.shared_patterns = cfg.shared_statics.clone();
+
+    let megabin_report = cargo_megabin::build(&megabin_opts)?;
+    cargo_megabin::print_report(&megabin_report, &userspace_obj, false);
 
     // Stage 2: Extract `.hubris.tasks` + `.megabin.meta`
     let meta = elf_meta::extract_userspace_meta(&userspace_obj)?;
@@ -399,7 +419,7 @@ fn run() -> Result<(), String> {
     // or if we have a cached kernel size from a previous build, link userspace directly
     // at those bounds and build the kernel once. Fall back to a 2-pass probe only on a
     // clean auto-sized build or if the kernel grew past / shrank significantly from the cache.
-    let hubris_cache = project_dir.join("target/hubris-monolith/cache");
+    let hubris_cache = kernel_build::default_hubris_cache_dir();
     let hubris_dir = kernel_build::ensure_hubris_checkout(&cfg, &hubris_cache, args.offline)?;
 
     let k_stack_needed = cfg
@@ -647,33 +667,6 @@ fn run() -> Result<(), String> {
         .unwrap_or_else(|| build_dir.join(format!("{}.elf", cfg.name)));
     elf_merge::merge_elfs(&kernel_elf, &userspace_elf, &final_elf)?;
     println!("hubris-monolith: wrote {}", final_elf.display());
-
-    if mode == Mode::Qemu {
-        println!(
-            "hubris-monolith: booting {} in QEMU ({})...",
-            final_elf.display(),
-            chip.name
-        );
-        let st = Command::new("qemu-system-arm")
-            .args([
-                "-machine",
-                &chip.name,
-                "-cpu",
-                &chip.cpu,
-                "-nographic",
-                "-monitor",
-                "none",
-                "-semihosting-config",
-                "enable=on,target=native,userspace=on",
-                "-kernel",
-                final_elf.to_str().unwrap(),
-            ])
-            .status()
-            .map_err(|e| format!("failed to spawn qemu-system-arm: {e}"))?;
-        if !st.success() {
-            return Err(format!("QEMU exited with status {st}"));
-        }
-    }
 
     Ok(())
 }

@@ -385,7 +385,7 @@ fn parse_task_attr(attr: TokenStream) -> Result<TaskAttr, String> {
 ///
 /// Each task must live in its own module; `#[task]` emits sibling items:
 /// - `pub mod notifications` with `<NAME>_BIT: u8` and `<NAME>_MASK: u32` constants
-/// - `pub fn get_task_id() -> ::userlib::TaskId`
+/// - `pub fn task_index() -> u16`
 ///
 /// Example:
 /// ```ignore
@@ -474,7 +474,7 @@ pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
     .unwrap();
     out.extend(item);
 
-    // Emit sibling `pub mod notifications`, `pub fn get_task_id()`, and `.hubris.tasks` metadata
+    // Emit sibling `pub mod notifications`, `pub fn task_index()`, and `.hubris.tasks` metadata
     let generated: TokenStream = format!(
         r#"
         #[allow(dead_code)]
@@ -484,12 +484,11 @@ pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
 
         #[allow(dead_code)]
         #[inline(always)]
-        pub fn get_task_id() -> ::userlib::TaskId {{
+        pub fn task_index() -> u16 {{
             unsafe extern "C" {{
                 static {task_id_symbol}: u8;
             }}
-            let idx = (&raw const {task_id_symbol}) as usize as u16;
-            ::userlib::TaskId::gen0(idx)
+            (&raw const {task_id_symbol}) as usize as u16
         }}
 
         ::core::arch::global_asm!(
