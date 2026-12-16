@@ -7,7 +7,7 @@
         "linkedProjects": [
           "Cargo.toml",
           "examples/qemu-ping-pong/Cargo.toml",
-          "examples/minimal/Cargo.toml"
+          "examples/hello/Cargo.toml"
         ]
       }
     }

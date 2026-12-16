@@ -1,4 +1,5 @@
-use proc_macro::{Delimiter, Group, TokenStream, TokenTree};
+use proc_macro::{Delimiter, TokenStream, TokenTree};
+use std::collections::{HashMap, HashSet};
 
 fn compile_error(msg: &str) -> TokenStream {
     format!("compile_error!({msg:?});").parse().unwrap()
@@ -87,9 +88,21 @@ fn split_top_level_commas(ts: TokenStream) -> Vec<Vec<TokenTree>> {
     parts
 }
 
-enum PrioritySpec {
-    Numeric(u8),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskKind {
+    Supervisor,
+    Task,
     Idle,
+}
+
+impl TaskKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            TaskKind::Supervisor => "supervisor",
+            TaskKind::Task => "task",
+            TaskKind::Idle => "idle",
+        }
+    }
 }
 
 enum RamSpec {
@@ -99,17 +112,19 @@ enum RamSpec {
 
 struct TaskAttr {
     name: String,
-    priority: PrioritySpec,
+    kind: TaskKind,
+    priority: Option<u8>,
     ram: RamSpec,
     start: bool,
     uses: Vec<String>,
-    interrupts: Vec<(String, String)>, // (IRQ_NAME, CONST_IDENT)
-    notifications: Vec<String>,        // [CONST_IDENT, ...]
+    interrupts: Vec<(String, String)>, // (IRQ_NAME, NOTIF_IDENT)
+    notifications: Vec<String>,        // [NOTIF_IDENT, ...]
 }
 
 fn parse_task_attr(attr: TokenStream) -> Result<TaskAttr, String> {
     let mut name: Option<String> = None;
-    let mut priority: Option<PrioritySpec> = None;
+    let mut kind: Option<TaskKind> = None;
+    let mut priority: Option<u8> = None;
     let mut stack: Option<u64> = None;
     let mut ram: Option<u64> = None;
     let mut start: Option<bool> = None;
@@ -143,20 +158,34 @@ fn parse_task_attr(attr: TokenStream) -> Result<TaskAttr, String> {
                 }
                 name = Some(s);
             }
+            "kind" => {
+                let s = parse_string_lit(val)?;
+                kind = Some(match s.as_str() {
+                    "supervisor" => TaskKind::Supervisor,
+                    "task" => TaskKind::Task,
+                    "idle" => TaskKind::Idle,
+                    other => {
+                        return Err(format!(
+                            "invalid task kind `{other}` (expected `\"supervisor\"`, `\"task\"`, or `\"idle\"`)"
+                        ));
+                    }
+                });
+            }
             "priority" => {
                 if let TokenTree::Literal(lit) = val {
                     let raw = lit.to_string();
-                    if raw == "\"idle\"" {
-                        priority = Some(PrioritySpec::Idle);
-                    } else {
-                        let n = parse_u64_lit(val)?;
-                        if n > 254 {
-                            return Err(format!("priority must be 0..=254, got {n}"));
-                        }
-                        priority = Some(PrioritySpec::Numeric(n as u8));
+                    if raw == "\"idle\"" || raw == "\"supervisor\"" {
+                        return Err(format!(
+                            "use `kind = {raw}` instead of `priority = {raw}`"
+                        ));
                     }
+                    let n = parse_u64_lit(val)?;
+                    if n > 254 {
+                        return Err(format!("priority must be 0..=254, got {n}"));
+                    }
+                    priority = Some(n as u8);
                 } else {
-                    return Err("`priority` must be an integer (0..=254) or `\"idle\"`".into());
+                    return Err("`priority` must be an integer (1..=254 for tasks, 0 for supervisor)".into());
                 }
             }
             "stack" => {
@@ -185,7 +214,7 @@ fn parse_task_attr(attr: TokenStream) -> Result<TaskAttr, String> {
             "interrupts" => {
                 let TokenTree::Group(g) = val else {
                     return Err(
-                        "`interrupts` must be a map like `interrupts = { UART0_IRQ => UART_MASK }`"
+                        "`interrupts` must be a map like `interrupts = { UART0_RX => UART_IRQ }`"
                             .into(),
                     );
                 };
@@ -193,10 +222,10 @@ fn parse_task_attr(attr: TokenStream) -> Result<TaskAttr, String> {
                     return Err("`interrupts` must use `{...}`".into());
                 }
                 for item in split_top_level_commas(g.stream()) {
-                    // Expect: IRQ_NAME => MASK_CONST  (4 tokens: ident, '=', '>', ident)
+                    // Expect: IRQ_NAME => NOTIF_IDENT (4 tokens: ident/str, '=', '>', ident)
                     if item.len() != 4 {
                         return Err(
-                            "expected `IRQ_NAME => CONST_NAME` inside `interrupts = { ... }`"
+                            "expected `IRQ_NAME => NOTIF_NAME` inside `interrupts = { ... }`"
                                 .into(),
                         );
                     }
@@ -210,15 +239,15 @@ fn parse_task_attr(attr: TokenStream) -> Result<TaskAttr, String> {
                     if !is_arrow {
                         return Err("expected `=>` in `interrupts` entry".into());
                     }
-                    let mask_ident = match &item[3] {
+                    let notif_ident = match &item[3] {
                         TokenTree::Ident(id) => id.to_string(),
                         other => {
                             return Err(format!(
-                                "expected Rust constant identifier after `=>`, found `{other}`"
+                                "expected notification identifier after `=>`, found `{other}`"
                             ));
                         }
                     };
-                    interrupts.push((irq_name, mask_ident));
+                    interrupts.push((irq_name, notif_ident));
                 }
             }
             "notifications" => {
@@ -250,8 +279,58 @@ fn parse_task_attr(attr: TokenStream) -> Result<TaskAttr, String> {
     }
 
     let name = name.ok_or_else(|| "#[task] requires `name = \"...\"`".to_string())?;
-    let priority = priority
-        .ok_or_else(|| "#[task] requires `priority = <0..=254>` or `priority = \"idle\"`".to_string())?;
+    let kind = kind.unwrap_or(TaskKind::Task);
+
+    let (resolved_priority, resolved_start) = match kind {
+        TaskKind::Supervisor => {
+            if let Some(p) = priority {
+                if p != 0 {
+                    return Err(format!(
+                        "supervisor task `{name}` implies `priority = 0`, which conflicts with `priority = {p}`"
+                    ));
+                }
+            }
+            if start == Some(false) {
+                return Err(format!(
+                    "supervisor task `{name}` implies `start = true`, which conflicts with `start = false`"
+                ));
+            }
+            if notifications.first().map(|s| s.as_str()) != Some("FAULT") {
+                return Err(format!(
+                    "supervisor task `{name}` must have `FAULT` as its first notification (index 0), e.g. `notifications = [FAULT, ...]`"
+                ));
+            }
+            (Some(0), true)
+        }
+        TaskKind::Idle => {
+            if let Some(p) = priority {
+                return Err(format!(
+                    "idle task `{name}` has an automatically assigned lowest priority, which conflicts with `priority = {p}`"
+                ));
+            }
+            if start == Some(false) {
+                return Err(format!(
+                    "idle task `{name}` implies `start = true`, which conflicts with `start = false`"
+                ));
+            }
+            (None, true)
+        }
+        TaskKind::Task => {
+            let p = priority.ok_or_else(|| {
+                format!("#[task] `{name}` requires `priority = <1..=254>`")
+            })?;
+            if p == 0 {
+                return Err(format!(
+                    "normal task `{name}` cannot use `priority = 0` (reserved for `kind = \"supervisor\"`)"
+                ));
+            }
+            let s = start.ok_or_else(|| {
+                format!("#[task] `{name}` requires explicit `start = true` or `start = false`")
+            })?;
+            (Some(p), s)
+        }
+    };
+
     let ram = match (stack, ram) {
         (Some(s), None) => RamSpec::Stack(s),
         (None, Some(r)) => RamSpec::TotalRam(r),
@@ -262,13 +341,40 @@ fn parse_task_attr(attr: TokenStream) -> Result<TaskAttr, String> {
             return Err("#[task] requires either `stack = <bytes>` or `ram = <bytes>`".into());
         }
     };
-    let start = start.ok_or_else(|| "#[task] requires explicit `start = true` or `start = false`".to_string())?;
+
+    // Bit 31 is reserved by convention (e.g. userlib::hl::INTERNAL_TIMER_NOTIFICATION / async timers).
+    if notifications.len() > 31 {
+        return Err(format!(
+            "task `{name}` declares {} notifications; maximum is 31 (bits 0..=30; bit 31 is reserved)",
+            notifications.len()
+        ));
+    }
+
+    let mut seen_notifs = HashSet::new();
+    for n in &notifications {
+        if !seen_notifs.insert(n.as_str()) {
+            return Err(format!("duplicate notification `{n}` on task `{name}`"));
+        }
+    }
+
+    let mut seen_irqs = HashSet::new();
+    for (irq_name, notif_ident) in &interrupts {
+        if !seen_irqs.insert(irq_name.as_str()) {
+            return Err(format!("duplicate interrupt `{irq_name}` on task `{name}`"));
+        }
+        if !seen_notifs.contains(notif_ident.as_str()) {
+            return Err(format!(
+                "interrupt `{irq_name}` on task `{name}` maps to unknown notification `{notif_ident}` (declare it in `notifications = [...]`)"
+            ));
+        }
+    }
 
     Ok(TaskAttr {
         name,
-        priority,
+        kind,
+        priority: resolved_priority,
         ram,
-        start,
+        start: resolved_start,
         uses,
         interrupts,
         notifications,
@@ -277,18 +383,24 @@ fn parse_task_attr(attr: TokenStream) -> Result<TaskAttr, String> {
 
 /// Declares a Hubris task entrypoint compiled via `megabin`.
 ///
+/// Each task must live in its own module; `#[task]` emits sibling items:
+/// - `pub mod notifications` with `<NAME>_BIT: u8` and `<NAME>_MASK: u32` constants
+/// - `pub fn get_task_id() -> ::userlib::TaskId`
+///
 /// Example:
 /// ```ignore
-/// #[hubris_monolith::task(
-///     name = "pong",
-///     priority = 1,
-///     stack = 1024,
-///     start = true,
-///     uses = ["uart0"],
-///     interrupts = { UART0_RX => UART_IRQ },
-///     notifications = [TIMER],
-/// )]
-/// fn pong_main() -> ! { ... }
+/// pub mod uart {
+///     #[hubris_monolith::task(
+///         name = "uart",
+///         priority = 1,
+///         stack = 1024,
+///         start = true,
+///         uses = ["uart0"],
+///         notifications = [UART_IRQ, TIMER],
+///         interrupts = { UART0_RX => UART_IRQ },
+///     )]
+///     fn main() -> ! { ... }
+/// }
 /// ```
 #[proc_macro_attribute]
 pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -297,63 +409,41 @@ pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
         Err(e) => return compile_error(&e),
     };
 
-    let tokens: Vec<TokenTree> = item.into_iter().collect();
+    let tokens: Vec<TokenTree> = item.clone().into_iter().collect();
     if tokens.is_empty() {
         return compile_error("#[task] must be applied to a function");
     }
+    match tokens.last() {
+        Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace => {}
+        _ => return compile_error("#[task] expected function body `{ ... }`"),
+    }
 
-    // Assign notification bitmasks (1 << 0, 1 << 1, ...) for interrupts + notifications.
-    let mut const_defs = String::new();
-    let mut irq_json_entries: Vec<String> = Vec::new();
-    let mut next_bit: u32 = 0;
-
-    for (irq_name, mask_ident) in &cfg.interrupts {
-        if next_bit >= 32 {
-            return compile_error("too many notification bits on task (maximum 32)");
-        }
-        let mask = 1u32 << next_bit;
-        next_bit += 1;
-        const_defs.push_str(&format!(
-            "#[allow(dead_code)] const {mask_ident}: u32 = 0x{mask:08x};\n"
+    // Assign notification bit indices (0..=30) in declaration order.
+    let mut notif_consts = String::new();
+    let mut notif_bits: HashMap<&str, u32> = HashMap::new();
+    for (idx, notif_ident) in cfg.notifications.iter().enumerate() {
+        let bit = idx as u32;
+        notif_bits.insert(notif_ident.as_str(), bit);
+        notif_consts.push_str(&format!(
+            "pub const {notif_ident}_BIT: u8 = {bit};\n\
+             pub const {notif_ident}_MASK: u32 = 1u32 << {bit};\n"
         ));
+    }
+
+    let mut irq_json_entries: Vec<String> = Vec::new();
+    for (irq_name, notif_ident) in &cfg.interrupts {
+        let bit = notif_bits[notif_ident.as_str()];
+        let mask = 1u32 << bit;
         irq_json_entries.push(format!(
             "{{\"irq\":{},\"mask\":{mask}}}",
             json_escape(irq_name)
         ));
     }
-    for notif_ident in &cfg.notifications {
-        if next_bit >= 32 {
-            return compile_error("too many notification bits on task (maximum 32)");
-        }
-        let mask = 1u32 << next_bit;
-        next_bit += 1;
-        const_defs.push_str(&format!(
-            "#[allow(dead_code)] const {notif_ident}: u32 = 0x{mask:08x};\n"
-        ));
-    }
-
-    // Inject notification const definitions at the top of the function body `{ ... }`
-    let last_idx = tokens.len() - 1;
-    let mut fn_stream = TokenStream::new();
-    for (i, tt) in tokens.into_iter().enumerate() {
-        if i == last_idx {
-            if let TokenTree::Group(g) = tt {
-                if g.delimiter() == Delimiter::Brace {
-                    let mut body: TokenStream = const_defs.parse().unwrap();
-                    body.extend(g.stream());
-                    fn_stream.extend([TokenTree::Group(Group::new(Delimiter::Brace, body))]);
-                    continue;
-                }
-            }
-            return compile_error("#[task] expected function body `{ ... }`");
-        }
-        fn_stream.extend([tt]);
-    }
 
     // Build non-SHF_ALLOC `.hubris.tasks` metadata JSON line
     let prio_json = match cfg.priority {
-        PrioritySpec::Numeric(p) => format!("{p}"),
-        PrioritySpec::Idle => "\"idle\"".to_string(),
+        Some(p) => format!("{p}"),
+        None => "null".to_string(),
     };
     let (ram_mode, ram_bytes) = match cfg.ram {
         RamSpec::Stack(s) => ("stack", s),
@@ -361,9 +451,11 @@ pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
     };
     let uses_json: Vec<String> = cfg.uses.iter().map(|u| json_escape(u)).collect();
     let entry_symbol = format!("__hubris_task_{}", cfg.name);
+    let task_id_symbol = format!("__hubris_task_id_{}", cfg.name);
 
     let meta_json = format!(
-        "{{\"kind\":\"task\",\"name\":{},\"symbol\":{},\"priority\":{},\"ram_mode\":{},\"ram_bytes\":{},\"start\":{},\"uses\":[{}],\"interrupts\":[{}]}}\n",
+        "{{\"kind\":\"task\",\"task_kind\":{},\"name\":{},\"symbol\":{},\"priority\":{},\"ram_mode\":{},\"ram_bytes\":{},\"start\":{},\"uses\":[{}],\"interrupts\":[{}]}}\n",
+        json_escape(cfg.kind.as_str()),
         json_escape(&cfg.name),
         json_escape(&entry_symbol),
         prio_json,
@@ -380,11 +472,26 @@ pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
     )
     .parse()
     .unwrap();
-    out.extend(fn_stream);
+    out.extend(item);
 
-    // Emit zero-Flash / zero-RAM non-ALLOC ELF section `.hubris.tasks`
-    let asm_block: TokenStream = format!(
+    // Emit sibling `pub mod notifications`, `pub fn get_task_id()`, and `.hubris.tasks` metadata
+    let generated: TokenStream = format!(
         r#"
+        #[allow(dead_code)]
+        pub mod notifications {{
+            {notif_consts}
+        }}
+
+        #[allow(dead_code)]
+        #[inline(always)]
+        pub fn get_task_id() -> ::userlib::TaskId {{
+            unsafe extern "C" {{
+                static {task_id_symbol}: u8;
+            }}
+            let idx = (&raw const {task_id_symbol}) as usize as u16;
+            ::userlib::TaskId::gen0(idx)
+        }}
+
         ::core::arch::global_asm!(
             ".pushsection .hubris.tasks,\"\",%progbits",
             {byte_dirs},
@@ -394,7 +501,7 @@ pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
     )
     .parse()
     .unwrap();
-    out.extend(asm_block);
+    out.extend(generated);
     out
 }
 
@@ -458,33 +565,4 @@ pub fn kernel_init(attr: TokenStream, item: TokenStream) -> TokenStream {
     .unwrap();
     out.extend(shim);
     out
-}
-
-/// Resolves a task's `userlib::TaskId` (generation 0) by its `#[task(name = "...")]` name
-/// via a link-time `SHN_ABS` symbol (`__hubris_task_id_<name>`).
-///
-/// Typos in task names fail cleanly at link time with an undefined symbol error.
-#[proc_macro]
-pub fn task_id(input: TokenStream) -> TokenStream {
-    let tokens: Vec<TokenTree> = input.into_iter().collect();
-    if tokens.len() != 1 {
-        return compile_error("task_id! expects a single task name string literal, e.g. `task_id!(\"pong\")`");
-    }
-    let name = match parse_string_lit(&tokens[0]) {
-        Ok(s) if valid_ident_name(&s) => s,
-        Ok(s) => return compile_error(&format!("invalid task name `{s}`")),
-        Err(e) => return compile_error(&e),
-    };
-    let sym = format!("__hubris_task_id_{name}");
-    format!(
-        r#"{{
-            unsafe extern "C" {{
-                static {sym}: u8;
-            }}
-            let idx = (&raw const {sym}) as usize as u16;
-            ::userlib::TaskId::gen0(idx)
-        }}"#
-    )
-    .parse()
-    .unwrap()
 }

@@ -1,6 +1,6 @@
 #![no_std]
 
-pub use hubris_monolith_macros::{kernel_init, task, task_id};
+pub use hubris_monolith_macros::{kernel_init, task};
 pub use megabin::{shared_static, task_tls};
 
 #[doc(hidden)]

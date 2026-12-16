@@ -175,7 +175,7 @@ fn link_userspace(
         layout.userspace_flash.base, layout.userspace_flash.size
     ));
 
-    // Provide link-time SHN_ABS symbols for task_id!("...") and num_tasks()!
+    // Provide link-time SHN_ABS symbols for `<task>::get_task_id()` and `num_tasks()`!
     ld.push_str(&format!("__hubris_num_tasks = {};\n", layout.tasks.len()));
     for t in &layout.tasks {
         ld.push_str(&format!("__hubris_task_id_{} = {};\n", t.name, t.index));
@@ -277,20 +277,21 @@ fn print_size_table(
     );
     println!("  TASKS ({}):", layout.tasks.len());
     println!(
-        "    {:>2}  {:<16} {:>4} {:>5}  {:<23} {:>7} {:>7} {:>7}",
-        "ID", "NAME", "PRIO", "START", "RAM REGION", "STATICS", "STACK", "TOTAL"
+        "    {:>2}  {:<16} {:<5} {:>4} {:>5}  {:<23} {:>7} {:>7} {:>7}",
+        "ID", "NAME", "KIND", "PRIO", "START", "RAM REGION", "STATICS", "STACK", "TOTAL"
     );
     for t in &layout.tasks {
-        let prio_s = if t.is_idle {
-            format!("{}*", t.priority)
-        } else {
-            format!("{}", t.priority)
+        let kind_s = match t.kind {
+            elf_meta::TaskKind::Supervisor => "sup",
+            elf_meta::TaskKind::Task => "task",
+            elf_meta::TaskKind::Idle => "idle",
         };
         println!(
-            "    {:>2}  {:<16} {:>4} {:>5}  0x{:08x}..0x{:08x} {:>6}B {:>6}B {:>6}B",
+            "    {:>2}  {:<16} {:<5} {:>4} {:>5}  0x{:08x}..0x{:08x} {:>6}B {:>6}B {:>6}B",
             t.index,
             t.name,
-            prio_s,
+            kind_s,
+            t.priority,
             t.start,
             t.ram_base,
             t.ram_base + t.ram_size,

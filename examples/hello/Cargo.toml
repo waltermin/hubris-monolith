@@ -1,5 +1,5 @@
 [package]
-name = "minimal"
+name = "hello"
 version = "0.1.0"
 edition = "2024"
 
@@ -10,7 +10,7 @@ doctest = false
 
 [dependencies]
 hubris-monolith = { path = "../../crates/hubris-monolith" }
-userlib = { package = "hubris-userlib", git = "https://github.com/waltermin/hubris-userlib.git", default-features = false, features = ["panic-messages"] }
+userlib = { package = "hubris-userlib", version = "0.2", default-features = false, features = ["panic-messages"] }
 cortex-m = "0.7"
 
 [profile.release]

@@ -7,5 +7,5 @@ members = [
 ]
 exclude = [
     "examples/qemu-ping-pong",
-    "examples/minimal"
+    "examples/hello",
 ]

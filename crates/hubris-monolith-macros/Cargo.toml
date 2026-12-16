@@ -2,7 +2,7 @@
 name = "hubris-monolith-macros"
 version = "0.1.0"
 edition = "2024"
-description = "Procedural macros (#[task], #[kernel_init], task_id!) for hubris-monolith"
+description = "Procedural macros (#[task], #[kernel_init]) for hubris-monolith"
 
 [lib]
 proc-macro = true

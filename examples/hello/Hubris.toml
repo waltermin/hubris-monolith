@@ -1,4 +1,4 @@
-name = "minimal-demo"
+name = "hello"
 chip = "mps2-an505"
 
 [kernel]

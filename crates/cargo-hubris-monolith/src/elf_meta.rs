@@ -8,9 +8,11 @@ use std::path::Path;
 use object::{Object, ObjectSection, ObjectSymbol};
 use serde::Deserialize;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TaskPriority {
-    Numeric(u8),
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskKind {
+    Supervisor,
+    Task,
     Idle,
 }
 
@@ -32,8 +34,9 @@ pub struct IrqBinding {
 #[derive(Debug, Clone)]
 pub struct TaskDecl {
     pub name: String,
+    pub kind: TaskKind,
     pub symbol: String,
-    pub priority: TaskPriority,
+    pub priority: Option<u8>,
     pub ram_mode: RamMode,
     pub ram_bytes: u64,
     pub start: bool,
@@ -50,22 +53,16 @@ pub struct UserspaceMeta {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum RawPriority {
-    Numeric(u8),
-    Str(String),
-}
-
-#[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum RawHubrisRecord {
     KernelInit {
         symbol: String,
     },
     Task {
+        task_kind: TaskKind,
         name: String,
         symbol: String,
-        priority: RawPriority,
+        priority: Option<u8>,
         ram_mode: RamMode,
         ram_bytes: u64,
         start: bool,
@@ -132,6 +129,7 @@ pub fn extract_userspace_meta(userspace_obj: &Path) -> Result<UserspaceMeta, Str
                 kernel_init_symbols.push(symbol);
             }
             RawHubrisRecord::Task {
+                task_kind,
                 name,
                 symbol,
                 priority,
@@ -141,18 +139,12 @@ pub fn extract_userspace_meta(userspace_obj: &Path) -> Result<UserspaceMeta, Str
                 uses,
                 interrupts,
             } => {
-                let priority = match priority {
-                    RawPriority::Numeric(p) => TaskPriority::Numeric(p),
-                    RawPriority::Str(ref s) if s == "idle" => TaskPriority::Idle,
-                    RawPriority::Str(s) => {
-                        return Err(format!("invalid priority `{s}` for task `{name}`"));
-                    }
-                };
                 let statics_bytes = *statics_map.get(&symbol).ok_or_else(|| {
                     format!("task `{name}` entrypoint `{symbol}` not found in `.megabin.meta`")
                 })?;
                 tasks.push(TaskDecl {
                     name,
+                    kind: task_kind,
                     symbol,
                     priority,
                     ram_mode,
