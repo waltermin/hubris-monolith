@@ -77,7 +77,7 @@ In hubris-monolith, defining a task is as simple as creating a module, writing a
     // respectively.
     kind = "task",
     // What priority level this task should run at. A higher number means a
-    // lower execution priority. Required.
+    // lower execution priority. Required for kind="task".
     priority = 1,
     // How many bytes of stack should be allocated to this task. Required.
     stack = 1024,
