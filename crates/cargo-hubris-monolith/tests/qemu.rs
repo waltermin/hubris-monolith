@@ -21,6 +21,7 @@ fn build_hello_example() {
     let out_elf = root.join("examples/hello/target/hubris-monolith/hello/release/hello.elf");
 
     let out = Command::new(hubris_monolith_bin())
+        .env("HUBRIS_MONOLITH_NO_UPDATE_CHECK", "1")
         .args(["build", "--manifest-path", manifest.to_str().unwrap()])
         .output()
         .expect("failed to invoke cargo-hubris-monolith");
@@ -46,6 +47,7 @@ fn new_scaffold_project_builds_end_to_end() {
 
     let proj_dir = tmp.join("scaffold-app");
     let new_out = Command::new(hubris_monolith_bin())
+        .env("HUBRIS_MONOLITH_NO_UPDATE_CHECK", "1")
         .args(["new", proj_dir.to_str().unwrap(), "--no-git"])
         .output()
         .expect("failed to invoke cargo-hubris-monolith new");
@@ -71,6 +73,7 @@ fn new_scaffold_project_builds_end_to_end() {
     .unwrap();
 
     let build = Command::new(hubris_monolith_bin())
+        .env("HUBRIS_MONOLITH_NO_UPDATE_CHECK", "1")
         .args(["build", "--manifest-path", cargo_toml_path.to_str().unwrap()])
         .output()
         .expect("failed to invoke cargo-hubris-monolith build");
@@ -96,6 +99,7 @@ fn qemu_ping_pong_boots_and_passes() {
     );
 
     let build = Command::new(hubris_monolith_bin())
+        .env("HUBRIS_MONOLITH_NO_UPDATE_CHECK", "1")
         .args(["build", "--manifest-path", manifest.to_str().unwrap()])
         .output()
         .expect("failed to invoke cargo-hubris-monolith");

@@ -4,6 +4,7 @@ mod elf_meta;
 mod init;
 mod kernel_build;
 mod layout;
+mod update_check;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -39,6 +40,7 @@ impl KernelSizeCache {
 #[command(
     name = "cargo-hubris-monolith",
     bin_name = "cargo hubris-monolith",
+    version,
     about = "An ergonomic build system for Oxide's Hubris OS."
 )]
 struct Cli {
@@ -320,6 +322,17 @@ fn run() -> Result<(), String> {
         raw_args.remove(1);
     }
     let cli = Cli::parse_from(raw_args);
+    let offline = match &cli.command {
+        Commands::Build(a) | Commands::Size(a) => a.offline,
+        Commands::New(_) | Commands::Init(_) => false,
+    };
+    let update_check = update_check::start(offline);
+    let res = dispatch(cli);
+    update_check.finish_and_notify();
+    res
+}
+
+fn dispatch(cli: Cli) -> Result<(), String> {
     let (mode, args) = match cli.command {
         Commands::Build(a) => (Mode::Build, a),
         Commands::Size(a) => (Mode::Size, a),
