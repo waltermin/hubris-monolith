@@ -9,7 +9,7 @@ repository.workspace = true
 readme = "../../README.md"
 keywords.workspace = true
 categories = ["development-tools::cargo-plugins", "embedded"]
-description = "An ergonomic build system for Oxide's Hubris RTOS"
+description = "An ergonomic build system for Oxide's Hubris OS"
 exclude = ["tests/"]
 
 [[bin]]

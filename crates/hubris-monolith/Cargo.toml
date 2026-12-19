@@ -8,7 +8,7 @@ repository.workspace = true
 readme = "../../README.md"
 keywords.workspace = true
 categories = ["embedded", "no-std"]
-description = "An ergonomic build system for Oxide's Hubris RTOS"
+description = "An ergonomic build system for Oxide's Hubris OS"
 
 [dependencies]
 hubris-monolith-macros = { version = "0.1.0", path = "../hubris-monolith-macros" }

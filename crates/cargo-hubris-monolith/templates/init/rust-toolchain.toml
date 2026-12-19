@@ -1,4 +1,3 @@
 [toolchain]
-channel = "nightly"
-components = ["llvm-tools"]
+channel = "stable"
 targets = ["thumbv8m.main-none-eabihf"]

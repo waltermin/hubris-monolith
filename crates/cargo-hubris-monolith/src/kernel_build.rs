@@ -597,6 +597,7 @@ static VECTOR_TABLE: [Vector; TOTAL_VECTORS] = {{
         ld_path.display()
     );
     let mut cmd = Command::new("cargo");
+    cmd.current_dir(&kern_crate_dir);
     if let Some(tc) = toolchain {
         cmd.arg(format!("+{tc}"));
     }
@@ -652,6 +653,7 @@ mod tests {
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
             .current_dir(dir)
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
             .args(args)
             .env("GIT_AUTHOR_NAME", "test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")

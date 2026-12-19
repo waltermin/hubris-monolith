@@ -2,7 +2,6 @@
 name = "mps2-an505"
 target = "thumbv8m.main-none-eabihf"
 cpu = "cortex-m33"
-mpu = "armv8m"
 # Number of NVIC external interrupt vectors on SSE-200 / MPS2-AN505
 irqs = 96
 

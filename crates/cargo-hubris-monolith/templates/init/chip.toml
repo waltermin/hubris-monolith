@@ -11,9 +11,6 @@ target = "thumbv8m.main-none-eabihf"
 # LLVM `-mcpu` name (e.g. "cortex-m33", "cortex-m4", "cortex-m0plus").
 cpu = "cortex-m33"
 
-# MPU architecture for region alignment rules (one of "armv8m", "armv7m", or "armv6m").
-mpu = "armv8m"
-
 # Total number of NVIC external interrupt lines on this chip.
 irqs = 96
 

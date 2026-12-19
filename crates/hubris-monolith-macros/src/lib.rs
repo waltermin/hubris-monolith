@@ -173,19 +173,17 @@ fn parse_task_attr(attr: TokenStream) -> Result<TaskAttr, String> {
             }
             "priority" => {
                 if let TokenTree::Literal(lit) = val {
-                    let raw = lit.to_string();
-                    if raw == "\"idle\"" || raw == "\"supervisor\"" {
-                        return Err(format!(
-                            "use `kind = {raw}` instead of `priority = {raw}`"
-                        ));
-                    }
+                    let _raw = lit.to_string();
                     let n = parse_u64_lit(val)?;
                     if n > 254 {
                         return Err(format!("priority must be 0..=254, got {n}"));
                     }
                     priority = Some(n as u8);
                 } else {
-                    return Err("`priority` must be an integer (1..=254 for tasks, 0 for supervisor)".into());
+                    return Err(
+                        "`priority` must be an integer (1..=254 for tasks, 0 for supervisor)"
+                            .into(),
+                    );
                 }
             }
             "stack" => {
@@ -316,9 +314,8 @@ fn parse_task_attr(attr: TokenStream) -> Result<TaskAttr, String> {
             (None, true)
         }
         TaskKind::Task => {
-            let p = priority.ok_or_else(|| {
-                format!("#[task] `{name}` requires `priority = <1..=254>`")
-            })?;
+            let p = priority
+                .ok_or_else(|| format!("#[task] `{name}` requires `priority = <1..=254>`"))?;
             if p == 0 {
                 return Err(format!(
                     "normal task `{name}` cannot use `priority = 0` (reserved for `kind = \"supervisor\"`)"
@@ -467,11 +464,10 @@ pub fn task(attr: TokenStream, item: TokenStream) -> TokenStream {
     );
     let byte_dirs = asm_byte_directives(&meta_json);
 
-    let mut out: TokenStream = format!(
-        "#[::hubris_monolith::__megabin::entrypoint(name = {entry_symbol:?})]\n"
-    )
-    .parse()
-    .unwrap();
+    let mut out: TokenStream =
+        format!("#[::hubris_monolith::__megabin::entrypoint(name = {entry_symbol:?})]\n")
+            .parse()
+            .unwrap();
     out.extend(item);
 
     // Emit sibling `pub mod notifications`, `pub fn task_index()`, and `.hubris.tasks` metadata

@@ -61,7 +61,7 @@ pub mod tasks {
 
     pub mod foo {
         use hubris_monolith::task;
-        use userlib::{sys_post, sys_recv_notification, sys_send, TaskId};
+        use userlib::{TaskId, sys_post, sys_recv_notification, sys_send};
 
         use crate::tasks;
 

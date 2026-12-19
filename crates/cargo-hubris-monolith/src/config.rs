@@ -5,12 +5,27 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MpuKind {
     Armv8M,
     Armv7M,
     Armv6M,
+}
+
+impl MpuKind {
+    pub fn from_target(target: &str) -> Result<Self, String> {
+        if target.starts_with("thumbv8m.") {
+            Ok(MpuKind::Armv8M)
+        } else if target.starts_with("thumbv7m-") || target.starts_with("thumbv7em-") {
+            Ok(MpuKind::Armv7M)
+        } else if target.starts_with("thumbv6m-") {
+            Ok(MpuKind::Armv6M)
+        } else {
+            Err(format!(
+                "unsupported ARM Cortex-M target `{target}`: expected `thumbv6m-*`, `thumbv7m-*`, `thumbv7em-*`, `thumbv8m.base-*`, or `thumbv8m.main-*`"
+            ))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -30,7 +45,6 @@ struct RawChipConfig {
     name: String,
     target: String,
     cpu: String,
-    mpu: MpuKind,
     irqs: u32,
     memory: ChipMemory,
     #[serde(default)]
@@ -150,11 +164,12 @@ impl ChipConfig {
             .map_err(|e| format!("failed to read chip definition {}: {e}", full.display()))?;
         let raw: RawChipConfig = toml::from_str(&contents)
             .map_err(|e| format!("failed to parse {}: {e}", full.display()))?;
+        let mpu = MpuKind::from_target(&raw.target)?;
         Ok(Self {
             name: raw.name,
             target: raw.target,
             cpu: raw.cpu,
-            mpu: raw.mpu,
+            mpu,
             irqs: raw.irqs,
             flash: raw.memory.flash,
             ram: raw.memory.ram,
@@ -252,5 +267,30 @@ mod tests {
             cfg.kernel.hubris_path,
             Some(PathBuf::from("/tmp/local-hubris"))
         );
+    }
+
+    #[test]
+    fn infers_mpu_from_target_triple() {
+        assert_eq!(
+            MpuKind::from_target("thumbv6m-none-eabi").unwrap(),
+            MpuKind::Armv6M
+        );
+        assert_eq!(
+            MpuKind::from_target("thumbv7m-none-eabi").unwrap(),
+            MpuKind::Armv7M
+        );
+        assert_eq!(
+            MpuKind::from_target("thumbv7em-none-eabihf").unwrap(),
+            MpuKind::Armv7M
+        );
+        assert_eq!(
+            MpuKind::from_target("thumbv8m.base-none-eabi").unwrap(),
+            MpuKind::Armv8M
+        );
+        assert_eq!(
+            MpuKind::from_target("thumbv8m.main-none-eabihf").unwrap(),
+            MpuKind::Armv8M
+        );
+        assert!(MpuKind::from_target("riscv32imac-unknown-none-elf").is_err());
     }
 }

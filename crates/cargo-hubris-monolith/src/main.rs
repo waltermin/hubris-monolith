@@ -39,7 +39,7 @@ impl KernelSizeCache {
 #[command(
     name = "cargo-hubris-monolith",
     bin_name = "cargo hubris-monolith",
-    about = "An ergonomic build system for Oxide's Hubris RTOS."
+    about = "An ergonomic build system for Oxide's Hubris OS."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -105,9 +105,9 @@ struct CommonArgs {
     #[arg(long, default_value = "release")]
     profile: String,
 
-    /// Rustup toolchain to use
-    #[arg(long, default_value = "nightly")]
-    toolchain: String,
+    /// Rustup toolchain override (defaults to active / rust-toolchain.toml)
+    #[arg(long)]
+    toolchain: Option<String>,
 
     /// Pass --offline to cargo invocations
     #[arg(long)]
@@ -124,8 +124,12 @@ enum Mode {
     Size,
 }
 
-fn find_llvm_tools(toolchain: Option<&str>) -> Result<(PathBuf, PathBuf), String> {
+fn find_llvm_tools(
+    toolchain: Option<&str>,
+    project_dir: &Path,
+) -> Result<(PathBuf, PathBuf), String> {
     let mut cmd = Command::new("rustc");
+    cmd.current_dir(project_dir);
     if let Some(tc) = toolchain {
         cmd.arg(format!("+{tc}"));
     }
@@ -134,11 +138,14 @@ fn find_llvm_tools(toolchain: Option<&str>) -> Result<(PathBuf, PathBuf), String
     let sysroot = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
 
     let mut vcmd = Command::new("rustc");
+    vcmd.current_dir(project_dir);
     if let Some(tc) = toolchain {
         vcmd.arg(format!("+{tc}"));
     }
     vcmd.arg("-vV");
-    let vout = vcmd.output().map_err(|e| format!("rustc -vV failed: {e}"))?;
+    let vout = vcmd
+        .output()
+        .map_err(|e| format!("rustc -vV failed: {e}"))?;
     let host = String::from_utf8_lossy(&vout.stdout)
         .lines()
         .find_map(|l| l.strip_prefix("host: "))
@@ -152,8 +159,8 @@ fn find_llvm_tools(toolchain: Option<&str>) -> Result<(PathBuf, PathBuf), String
 
 fn find_compiler_builtins(sysroot: &Path, target: &str) -> Result<PathBuf, String> {
     let dir = sysroot.join("lib/rustlib").join(target).join("lib");
-    let entries = std::fs::read_dir(&dir)
-        .map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
+    let entries =
+        std::fs::read_dir(&dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
     for e in entries.flatten() {
         let name = e.file_name();
         let s = name.to_string_lossy();
@@ -161,7 +168,10 @@ fn find_compiler_builtins(sysroot: &Path, target: &str) -> Result<PathBuf, Strin
             return Ok(e.path());
         }
     }
-    Err(format!("could not find libcompiler_builtins*.rlib in {}", dir.display()))
+    Err(format!(
+        "could not find libcompiler_builtins*.rlib in {}",
+        dir.display()
+    ))
 }
 
 fn link_userspace(
@@ -233,10 +243,7 @@ SECTIONS {
     for t in &layout.tasks {
         cmd.args(["-u", &t.symbol]);
     }
-    cmd.arg(userspace_obj)
-        .arg(&cb_rlib)
-        .arg("-o")
-        .arg(&out_elf);
+    cmd.arg(userspace_obj).arg(&cb_rlib).arg("-o").arg(&out_elf);
 
     let out = cmd
         .output()
@@ -375,13 +382,13 @@ fn run() -> Result<(), String> {
     std::fs::create_dir_all(&build_dir)
         .map_err(|e| format!("failed to create {}: {e}", build_dir.display()))?;
 
-    let toolchain = Some(args.toolchain.as_str());
-    let (sysroot, tools_bin) = find_llvm_tools(toolchain)?;
+    let toolchain = args.toolchain.as_deref();
+    let (sysroot, tools_bin) = find_llvm_tools(toolchain, project_dir)?;
 
     // Stage 1: Build userspace single-binary object in-process via `cargo-megabin`
     let userspace_obj = build_dir.join("userspace.o");
     let mut megabin_opts = cargo_megabin::BuildOptions::cargo(&chip.target, &userspace_obj);
-    megabin_opts.toolchain = Some(args.toolchain.clone());
+    megabin_opts.toolchain = args.toolchain.clone();
     megabin_opts.manifest_path = Some(manifest_path.clone());
     megabin_opts.profile = args.profile.clone();
     megabin_opts.cpu = Some(chip.cpu.clone());
@@ -435,34 +442,45 @@ fn run() -> Result<(), String> {
     } else {
         cached_size.map(|c| {
             let kf = cfg.kernel.flash.unwrap_or(c.flash_reserved);
-            let kr = cfg
-                .kernel
-                .ram
-                .unwrap_or_else(|| c.ram_reserved.max(align_up_u32(c.ram_used + k_stack_needed, 32)));
+            let kr = cfg.kernel.ram.unwrap_or_else(|| {
+                c.ram_reserved
+                    .max(align_up_u32(c.ram_used + k_stack_needed, 32))
+            });
             (kf, kr)
         })
     };
 
-    let link_final_userspace = |kf: u32, kr: u32| -> Result<(PlannedLayout, PathBuf, MemRange, BTreeMap<String, u32>), String> {
-        let lay = layout::plan_layout(&cfg, &chip, &meta, kf, kr, u_flash_size)?;
-        let u_elf = link_userspace(&tools_bin, &sysroot, &chip, &lay, &userspace_obj, &build_dir)?;
-        let (umin, umax) = elf_merge::elf_flash_bounds(&u_elf)?;
-        let actual_u = MemRange {
-            base: lay.userspace_flash.base,
-            size: mpu_align_size(chip.mpu, (umax - umin).max(32)),
+    let link_final_userspace =
+        |kf: u32,
+         kr: u32|
+         -> Result<(PlannedLayout, PathBuf, MemRange, BTreeMap<String, u32>), String> {
+            let lay = layout::plan_layout(&cfg, &chip, &meta, kf, kr, u_flash_size)?;
+            let u_elf = link_userspace(
+                &tools_bin,
+                &sysroot,
+                &chip,
+                &lay,
+                &userspace_obj,
+                &build_dir,
+            )?;
+            let (umin, umax) = elf_merge::elf_flash_bounds(&u_elf)?;
+            let actual_u = MemRange {
+                base: lay.userspace_flash.base,
+                size: mpu_align_size(chip.mpu, (umax - umin).max(32)),
+            };
+            if actual_u.size > lay.userspace_flash.size {
+                return Err(format!(
+                    "final userspace flash ({} B) exceeded planned {} B",
+                    actual_u.size, lay.userspace_flash.size
+                ));
+            }
+            let addrs = elf_meta::read_elf_symbols(&u_elf)?;
+            Ok((lay, u_elf, actual_u, addrs))
         };
-        if actual_u.size > lay.userspace_flash.size {
-            return Err(format!(
-                "final userspace flash ({} B) exceeded planned {} B",
-                actual_u.size, lay.userspace_flash.size
-            ));
-        }
-        let addrs = elf_meta::read_elf_symbols(&u_elf)?;
-        Ok((lay, u_elf, actual_u, addrs))
-    };
 
     // Try single-pass build when we have pinned or cached kernel bounds.
-    let mut single_pass_result: Option<(PlannedLayout, PathBuf, MemRange, PathBuf, u32, u32)> = None;
+    let mut single_pass_result: Option<(PlannedLayout, PathBuf, MemRange, PathBuf, u32, u32)> =
+        None;
     let mut measured_shrink: Option<(u32, u32)> = None;
     if let Some((cand_kf, cand_kr)) = single_pass_bounds {
         if let Ok((lay, u_elf, actual_u, addrs)) = link_final_userspace(cand_kf, cand_kr) {
@@ -490,8 +508,8 @@ fn run() -> Result<(), String> {
                         chip.ram.base,
                         chip.ram.size,
                     )?;
-                    let flash_too_loose = cfg.kernel.flash.is_none()
-                        && cand_kf > align_up_u32(kf_used + 256, 32);
+                    let flash_too_loose =
+                        cfg.kernel.flash.is_none() && cand_kf > align_up_u32(kf_used + 256, 32);
                     let ram_too_loose = cfg.kernel.ram.is_none()
                         && cand_kr > align_up_u32(kr_used + k_stack_needed + 64, 32);
                     if !flash_too_loose && !ram_too_loose {
@@ -554,7 +572,8 @@ fn run() -> Result<(), String> {
                     probe_k_layout.userspace_flash.base + 0x123,
                 );
                 for t in &probe_k_layout.tasks {
-                    probe_entries.insert(t.symbol.clone(), probe_k_layout.userspace_flash.base + 0x10);
+                    probe_entries
+                        .insert(t.symbol.clone(), probe_k_layout.userspace_flash.base + 0x10);
                 }
 
                 let probe_k_elf = kernel_build::build_kernel_elf(
