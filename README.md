@@ -37,8 +37,10 @@ Both of these files specify the target architecture for the project. To configur
 | `cortex-m0`, `cortex-m0plus`, `cortex-m1` | `thumbv6m-none-eabi`| N/A |
 | `cortex-m3` | `thumbv7m-none-eabi` | N/A |
 | `cortex-m4`, `cortex-m7` | `thumbv7em-none-eabi` | `thumbv7em-none-eabihf` |
-| `cortex-m23` | `thumbv8m.base-none-eabi` | N/A |
+| ~~`cortex-m23`~~ | ~~`thumbv8m.base-none-eabi`~~ | N/A |
 | `cortex-m33`, `cortex-m35p`, `cortex-m52`, `cortex-m55`, `cortex-m85` | `thumbv8m.main-none-eabi` | `thumbv8m.main-none-eabihf` |
+
+The upstream Hubris kernel does not currently support building for the `cortex-m23`.
 
 [^1]: Based on [this document](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Cortex-A%20R%20M%20datasheets/Arm%20Cortex-M%20Comparison%20Table_v3.pdf) from ARM.
 
