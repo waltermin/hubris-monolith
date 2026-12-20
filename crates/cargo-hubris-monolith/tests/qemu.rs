@@ -58,17 +58,17 @@ fn new_scaffold_project_builds_end_to_end() {
         String::from_utf8_lossy(&new_out.stderr),
     );
 
-    // Point `hubris-monolith` at the local workspace crate until 0.1.0 is published
+    // Point `hubris-monolith` at the local workspace crate
     let cargo_toml_path = proj_dir.join("Cargo.toml");
     let cargo_toml = std::fs::read_to_string(&cargo_toml_path).unwrap();
     let local_dep = format!(
         "hubris-monolith = {{ path = {:?} }}",
         root.join("crates/hubris-monolith")
     );
-    assert!(cargo_toml.contains("hubris-monolith = \"0.1.0\""));
+    assert!(cargo_toml.contains("hubris-monolith = \"0.1\""));
     std::fs::write(
         &cargo_toml_path,
-        cargo_toml.replace("hubris-monolith = \"0.1.0\"", &local_dep),
+        cargo_toml.replace("hubris-monolith = \"0.1\"", &local_dep),
     )
     .unwrap();
 
