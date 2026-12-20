@@ -11,5 +11,5 @@ categories = ["embedded", "no-std"]
 description = "An ergonomic build system for Oxide's Hubris OS"
 
 [dependencies]
-hubris-monolith-macros = { version = "0.1.0", path = "../hubris-monolith-macros" }
+hubris-monolith-macros = { version = "0.1.1", path = "../hubris-monolith-macros" }
 megabin = "0.1.0"
