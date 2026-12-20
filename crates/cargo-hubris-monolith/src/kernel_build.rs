@@ -34,7 +34,11 @@ fn git_head_rev(repo_dir: &Path) -> Option<String> {
     if !out.status.success() {
         return None;
     }
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase())
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .to_ascii_lowercase(),
+    )
 }
 
 fn has_required_hubris_files(dir: &Path) -> bool {
@@ -273,7 +277,10 @@ pub fn format_kconfig_ron(
         ron.push_str("      },\n");
 
         let shared_list: Vec<String> = t.uses.iter().map(|p| format!("\"{p}\"")).collect();
-        ron.push_str(&format!("      shared_regions: [{}],\n", shared_list.join(", ")));
+        ron.push_str(&format!(
+            "      shared_regions: [{}],\n",
+            shared_list.join(", ")
+        ));
         ron.push_str(&format!(
             "      entry_point: (region_name: \"flash\", offset: {}),\n",
             entry_offset
@@ -394,7 +401,10 @@ panic = "abort"
     // Linker script placing kernel in K_FLASH / K_RAM
     let k_flash = layout.kernel_flash;
     let k_ram = layout.kernel_ram;
-    let k_stack = cfg.kernel.stack.max(layout.kernel_init_statics_bytes as u32 + 512);
+    let k_stack = cfg
+        .kernel
+        .stack
+        .max(layout.kernel_init_statics_bytes as u32 + 512);
     let kernel_ld = format!(
         r#"MEMORY {{
     FLASH : ORIGIN = 0x{f_base:08x}, LENGTH = 0x{f_size:08x}
@@ -465,13 +475,16 @@ ASSERT((__ebss + {k_stack}) <= __stack_top, "kernel RAM too small for kernel .da
         ""
     };
 
-    let is_v6m = chip.mpu == crate::config::MpuKind::Armv6M;
-    let hardfault_decl = if is_v6m {
+    // ARMv6-M and ARMv8-M Baseline (Cortex-M23) only have HardFault.
+    // The kernel provides it, and there are no configurable fault handlers.
+    let hardfault_only =
+        chip.mpu == crate::config::MpuKind::Armv6M || chip.target.starts_with("thumbv8m.base-");
+    let hardfault_decl = if hardfault_only {
         "    fn HardFault() -> !;\n"
     } else {
         ""
     };
-    let hardfault_fn = if is_v6m {
+    let hardfault_fn = if hardfault_only {
         ""
     } else {
         r#"
@@ -482,6 +495,17 @@ pub unsafe extern "C" fn HardFault() -> ! {
     }
 }
 "#
+    };
+    let (config_fault_decls, config_fault_vectors) = if hardfault_only {
+        (
+            "",
+            "    table[4] = Vector { reserved: 0 };\n    table[5] = Vector { reserved: 0 };\n    table[6] = Vector { reserved: 0 };\n",
+        )
+    } else {
+        (
+            "    fn MemoryManagement() -> !;\n    fn BusFault() -> !;\n    fn UsageFault() -> !;\n",
+            "    table[4] = Vector { noreturn_handler: MemoryManagement };\n    table[5] = Vector { noreturn_handler: BusFault };\n    table[6] = Vector { noreturn_handler: UsageFault };\n",
+        )
     };
     let irq_count = chip.irqs as usize;
     let main_rs = format!(
@@ -507,10 +531,7 @@ unsafe extern "C" {{
     static mut __edata: u32;
     static __sidata: u32;
 
-{hardfault_decl}    fn MemoryManagement() -> !;
-    fn BusFault() -> !;
-    fn UsageFault() -> !;
-    fn SVCall();
+{hardfault_decl}{config_fault_decls}    fn SVCall();
     fn PendSV();
     fn SysTick();
     fn DefaultHandler();
@@ -573,10 +594,7 @@ static VECTOR_TABLE: [Vector; TOTAL_VECTORS] = {{
     table[1] = Vector {{ noreturn_handler: Reset }};
     table[2] = Vector {{ handler: DefaultHandler }}; // NMI
     table[3] = Vector {{ noreturn_handler: HardFault }};
-    table[4] = Vector {{ noreturn_handler: MemoryManagement }};
-    table[5] = Vector {{ noreturn_handler: BusFault }};
-    table[6] = Vector {{ noreturn_handler: UsageFault }};
-    table[7] = Vector {{ reserved: 0 }};
+{config_fault_vectors}    table[7] = Vector {{ reserved: 0 }};
     table[8] = Vector {{ reserved: 0 }};
     table[9] = Vector {{ reserved: 0 }};
     table[10] = Vector {{ reserved: 0 }};
@@ -631,7 +649,10 @@ static VECTOR_TABLE: [Vector; TOTAL_VECTORS] = {{
         .join(profile_dir)
         .join("hubris-monolith-kernel-bin");
     if !elf_path.exists() {
-        return Err(format!("expected kernel ELF not found: {}", elf_path.display()));
+        return Err(format!(
+            "expected kernel ELF not found: {}",
+            elf_path.display()
+        ));
     }
     Ok(elf_path)
 }
@@ -642,8 +663,7 @@ fn write_if_changed(path: &Path, contents: &str) -> Result<(), String> {
             return Ok(());
         }
     }
-    std::fs::write(path, contents)
-        .map_err(|e| format!("failed to write {}: {e}", path.display()))
+    std::fs::write(path, contents).map_err(|e| format!("failed to write {}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -672,10 +692,8 @@ mod tests {
 
     #[test]
     fn content_addressed_cache_reuses_sha_across_remotes() {
-        let tmp = std::env::temp_dir().join(format!(
-            "hubris-monolith-cache-test-{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("hubris-monolith-cache-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
 
         // Seed a fake cached checkout at <cache>/hubris/<sha> with the required files
@@ -723,8 +741,7 @@ mod tests {
 
         // Uncached SHA fails cleanly in offline mode
         let mut missing_cfg = cfg;
-        missing_cfg.kernel.hubris_rev =
-            Some("0000000000000000000000000000000000000000".into());
+        missing_cfg.kernel.hubris_rev = Some("0000000000000000000000000000000000000000".into());
         let err = ensure_hubris_checkout(&missing_cfg, &cache_root, true).unwrap_err();
         assert!(err.contains("not cached"), "unexpected error: {err}");
 
